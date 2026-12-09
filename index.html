@@ -49,6 +49,9 @@
   .stat.grow{flex:1}
   .k{font-size:12px;color:var(--dim);letter-spacing:2px;white-space:nowrap}
   .v{font-size:18px;color:var(--warm);min-width:2ch;text-align:right}
+  .v.money{color:#7fe0c8}
+  .v.life{color:#8fd0ff}
+  .u{font-size:11px;color:var(--dim);letter-spacing:1px;white-space:nowrap}
   .bar{display:flex;gap:3px;flex:1}
   .bar i{flex:1;height:14px;background:#1c2244;max-width:22px}
 
@@ -266,6 +269,12 @@
     <div class="stat grow"><span class="k">烟头热度</span><div class="bar" id="bar"></div></div>
   </div>
 
+  <div class="hud">
+    <div class="stat grow"><span class="k">已抽</span><span class="v" id="smoked">0</span><span class="u">支</span></div>
+    <div class="stat grow"><span class="k">省下</span><span class="v money" id="saved">0.00</span><span class="u">元</span></div>
+    <div class="stat grow"><span class="k">多活</span><span class="v life" id="life">0</span><span class="u">分钟</span></div>
+  </div>
+
 <script>
 (function(){
   'use strict';
@@ -341,14 +350,26 @@
   var holding = false, holdT = 0;
   var heat = 0.06;          // 0~1 烟头热度
   var len = 46;             // 香烟长度（像素）
-  var puffs = 0;
+  var puffs = 0;            // 累计口数，跨刷新保存
+  try { puffs = parseInt(localStorage.getItem('pixelSmoke.puffs'), 10) || 0; } catch (err) {}
+  function store(key, val){
+    try { localStorage.setItem('pixelSmoke.' + key, String(val)); } catch (err) {}
+  }
+  function loadNum(key, def){
+    try {
+      var v = parseInt(localStorage.getItem('pixelSmoke.' + key), 10);
+      return isNaN(v) ? def : v;
+    } catch (err) { return def; }
+  }
   var finished = false, finishT = 0;
   var exhaleT = 0, blinkT = 2.5, t = 0, last = performance.now();
-  var wispAcc = 0, sparkAcc = 0;
+  var wispAcc = 0, sparkAcc = 0, crackleAcc = 0;
   var smoke = [], sparks = [];
   var ANG = 0.32;           // 香烟倾斜角
   var popped = false;       // 爆珠是否已捏爆
   var flashT = 0;           // 爆珠闪光
+  var POP_TIME = 2;         // 捏爆爆珠需要累计按住 2 秒
+  var pinchT = 0;           // 当前这支烟已累计的「捏珠」时间
   // 阶段：smoke 吸烟中 / take 等待掏烟 / taking 掏烟动画 / light 等待点火
   var phase = 'needTake';   // 开局也要先掏烟、点火
   var takeT = 0;            // 掏烟动画进度 0~1
@@ -363,7 +384,12 @@
     capsule: { label: '爆珠款', th: 4, full: 46, burn: 4.0, heatTime: 1.9, smoke: 1.0,  glow: 1.0,  tint: '#eeeefa', mint: true  }
   };
   var typeKey = 'thick', T = TYPES.thick;
-  var stock = { thick: PACK, thin: PACK, capsule: PACK };
+  // 烟盒余量也跨刷新保存
+  var stock = {
+    thick:   loadNum('stock.thick', PACK),
+    thin:    loadNum('stock.thin', PACK),
+    capsule: loadNum('stock.capsule', PACK)
+  };
   // 烟盒配色（与页面上的烟盒一致），用于手里的烟盒和打火机
   var PACKC = {
     thick:   { c1: '#c0392b', c2: '#8e2318', ca: '#f2c94c' },
@@ -376,12 +402,23 @@
   var segColors = ['#3a1414','#5c1a18','#7a1f1f','#a52a22','#cf3826','#e84f2a','#ff6a2a','#ff8a2a','#ffa436','#ffbb48','#ffd066','#ffe28c','#fff0b0','#fffbe0'];
   for (var s = 0; s < SEG; s++) barEl.appendChild(document.createElement('i'));
 
+  /* ---------- 累计统计：口数 / 已抽支数 / 省钱 / 延长寿命 ---------- */
+  var PRICE_PER_CIG = 1.2;      // 元/支
+  var LIFE_PER_CIG = 20;        // 分钟/支
+  var smokedEl = document.getElementById('smoked');
+  var savedEl = document.getElementById('saved');
+  var lifeEl = document.getElementById('life');
+
   function updateHud(){
     puffsEl.textContent = puffs;
     var n = Math.round(heat * SEG);
     for (var k = 0; k < SEG; k++){
       barEl.children[k].style.background = k < n ? segColors[k] : '#1c2244';
     }
+    // 累计值随口数实时增长
+    smokedEl.textContent = puffs;
+    savedEl.textContent = (puffs * PRICE_PER_CIG).toFixed(2);
+    lifeEl.textContent = puffs * LIFE_PER_CIG;
   }
 
   var toastTimer = null;
@@ -421,6 +458,7 @@
     var refilled = false;
     if (stock[typeKey] <= 0){ stock[typeKey] = PACK; refilled = true; }
     stock[typeKey]--;
+    store('stock.' + typeKey, stock[typeKey]);
     renderPacks();
     return refilled;
   }
@@ -497,7 +535,58 @@
     smoke.push({ x: x, y: y, vx: vx, vy: vy, life: life, age: 0, seed: rnd(0, 6.28), mint: popped && T.mint });
   }
   function addSpark(x, y){
-    sparks.push({ x: x, y: y, vx: rnd(-0.7, 0.7), vy: rnd(-1.0, -0.2), life: rnd(0.25, 0.5), age: 0 });
+    sparks.push({ x: x, y: y, vx: rnd(-0.7, 0.7), vy: rnd(-1.0, -0.2), life: rnd(0.25, 0.5), age: 0, mint: false });
+  }
+  function addMint(x, y){
+    sparks.push({ x: x, y: y, vx: rnd(-1.6, 1.6), vy: rnd(-1.8, 0.4), life: rnd(0.35, 0.75), age: 0, mint: true });
+  }
+
+  /* ---------- 吸烟音效：吸气 / 吐气 / 燃烧噼啪 ---------- */
+  function noiseBuf(ac, dur){
+    var len = Math.floor(ac.sampleRate * dur);
+    var buf = ac.createBuffer(1, len, ac.sampleRate);
+    var d = buf.getChannelData(0);
+    for (var i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    return buf;
+  }
+  function inhaleSound(){
+    var ac = ensureAudio();
+    if (!ac) return;
+    var now = ac.currentTime, dur = 0.55;
+    var src = ac.createBufferSource(); src.buffer = noiseBuf(ac, dur);
+    var bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 1.4;
+    bp.frequency.setValueAtTime(500, now);
+    bp.frequency.linearRampToValueAtTime(1700, now + dur);      // 越吸越尖
+    var g = ac.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.2, now + 0.12);
+    g.gain.linearRampToValueAtTime(0.001, now + dur);
+    src.connect(bp); bp.connect(g); g.connect(ac.destination); src.start(now);
+  }
+  function exhaleSound(power){
+    var ac = ensureAudio();
+    if (!ac) return;
+    var now = ac.currentTime, dur = 0.7;
+    var src = ac.createBufferSource(); src.buffer = noiseBuf(ac, dur);
+    var lp = ac.createBiquadFilter(); lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(1800, now);
+    lp.frequency.exponentialRampToValueAtTime(350, now + dur);   // 越吐越闷
+    var g = ac.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.1 + 0.14 * power, now + 0.06);
+    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    src.connect(lp); lp.connect(g); g.connect(ac.destination); src.start(now);
+  }
+  function crackleSound(){
+    var ac = ensureAudio();
+    if (!ac) return;
+    var now = ac.currentTime;
+    var src = ac.createBufferSource(); src.buffer = noiseBuf(ac, 0.03);
+    var hp = ac.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 2600;
+    var g = ac.createGain();
+    g.gain.setValueAtTime(rnd(0.05, 0.14), now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.03);
+    src.connect(hp); hp.connect(g); g.connect(ac.destination); src.start(now);
   }
 
   /* ---------- 音效：WebAudio 合成的「啪」 ---------- */
@@ -546,18 +635,20 @@
   function popCapsule(){
     if (popped) return;
     popped = true;
-    flashT = 0.22;
+    flashT = 0.35;
     popSound();
-    if (navigator.vibrate) { try { navigator.vibrate([30, 40, 20]); } catch (err) {} }
+    if (navigator.vibrate) { try { navigator.vibrate([40, 50, 30]); } catch (err) {} }
     stage.classList.remove('shake');
     void stage.offsetWidth;            // 重新触发抖动动画
     stage.classList.add('shake');
     showToast('啪！薄荷爆珠已捏爆');
-    // 爆开的薄荷雾气
+    // 爆开的薄荷雾气 + 四溅的薄荷色碎片
     var bx = mouthX() + 4 * cigScale() * Math.cos(ANG), by = mouthY() + 4 * cigScale() * Math.sin(ANG);
-    for (var i = 0; i < 16; i++){
-      addSmoke(bx + rnd(-1, 1), by + rnd(-1, 1), rnd(-0.6, 0.6), rnd(-0.5, 0.1), rnd(0.4, 0.8));
+    for (var i = 0; i < 22; i++){
+      addSmoke(bx + rnd(-1, 1), by + rnd(-1, 1), rnd(-0.7, 0.7), rnd(-0.6, 0.1), rnd(0.5, 0.9));
     }
+    for (var j = 0; j < 26; j++) addMint(bx, by);
+    for (var k = 0; k < 10; k++) addSpark(bx, by);
   }
 
   function burst(){
@@ -607,8 +698,14 @@
     for (i = 0; i < sparks.length; i++){
       p = sparks[i];
       ctx.globalAlpha = 1 - p.age / p.life;
-      ctx.fillStyle = '#ffd066';
-      ctx.fillRect(Math.round(p.x), Math.round(p.y), 1, 1);
+      if (p.mint){
+        var s = 1 + Math.floor(p.age / p.life * 2);
+        ctx.fillStyle = p.age / p.life < 0.5 ? '#d6fff3' : '#7fe0c8';
+        ctx.fillRect(Math.round(p.x), Math.round(p.y), s, s);
+      } else {
+        ctx.fillStyle = '#ffd066';
+        ctx.fillRect(Math.round(p.x), Math.round(p.y), 1, 1);
+      }
     }
     ctx.globalAlpha = 1;
   }
@@ -723,15 +820,19 @@
   window.addEventListener('orientationchange', updateLayout);
 
   function bob(){ return solo ? 0 : (Math.sin(t * 2) > 0.4 ? 1 : 0); }
-  function cigScale(){ return solo ? 2 : 1; }        // 移动端把烟放大 2 倍
+  function cigScale(){ return solo ? 3 : 1; }        // 移动端把烟放大 3 倍
   function tipX(){ return mouthX() + (len - 1) * cigScale() * Math.cos(ANG); }
   function tipY(){ return mouthY() + (len - 1) * cigScale() * Math.sin(ANG); }
   function mouthX(){
     if (!solo) return 86;
-    // 让烟（连同倾斜）在画面里水平居中
+    // 让整支烟（连同倾斜）在画面里水平居中
     return Math.round(W / 2 - (len - 1) * cigScale() * Math.cos(ANG) / 2);
   }
-  function mouthY(){ return solo ? Math.round(H / 2) : 84 + bob(); }
+  // 移动端：整支烟的几何中心落在画布正中
+  function mouthY(){
+    if (!solo) return 84 + bob();
+    return Math.round(H / 2 - (len - 1) * cigScale() * Math.sin(ANG) / 2);
+  }
 
   function drawCharacter(oy, inhale, exhale, blink){
     // 兜帽 + 身体
@@ -832,7 +933,7 @@
       finishT -= dt;
       if (finishT <= 0){
         // 抽完：进入「掏烟」阶段，等玩家点一下
-        finished = false; len = T.full; heat = 0; popped = false; holding = false;
+        finished = false; len = T.full; heat = 0; popped = false; holding = false; pinchT = 0;
         phase = 'needTake'; takeT = 0;
         showToast('抽完了，点一下掏支新的');
       }
@@ -840,11 +941,16 @@
       holdT += dt;
       heat = Math.min(1, heat + dt / T.heatTime);   // 按得越久越红
       len -= dt * T.burn;
-      if (T.mint && !popped && holdT >= 2) popCapsule();   // 爆珠：长按 2 秒
+      // 爆珠：同一支烟上累计按住满 2 秒就捏爆（短按也算，不会因松手清零）
+      if (T.mint && !popped){
+        pinchT += dt;
+        if (pinchT >= POP_TIME) popCapsule();
+      }
       if (heat >= 0.99 && Math.floor(t * 4) % 4 === 0 && holdT < 3) showToast('快烧到嘴了！');
       if (len <= 16){
         len = 16; finished = true; finishT = 1.2; holding = false;
         burst(); exhaleT = 0.45;
+        exhaleSound(1);
         showToast('抽完了');
       }
     } else {
@@ -863,12 +969,19 @@
                  rnd(-0.1, 0.12), -rnd(0.2, 0.42), rnd(1.2, 2.2));
       }
     }
-    // 高温火星
+    // 高温火星 + 燃烧噼啪声
     if (holding && heat > 0.72){
       sparkAcc += dt * (heat - 0.6) * 30;
       while (sparkAcc >= 1){
         sparkAcc -= 1;
         addSpark(tipX(), tipY());
+      }
+    }
+    if (holding && phase === 'smoke' && !finished){
+      crackleAcc += dt * (4 + heat * 10);
+      while (crackleAcc >= 1){
+        crackleAcc -= 1;
+        crackleSound();
       }
     }
 
@@ -908,16 +1021,24 @@
 
       drawRotated(buildCig(Math.round(len), heat), mouthX(), mouthY(), ANG, cigScale());
 
-      // 爆珠捏爆瞬间的闪光
+      // 爆珠捏爆瞬间的闪光：十字星芒 + 薄荷色冲击环
       if (flashT > 0){
         var fx = mouthX() + 5 * cigScale() * Math.cos(ANG), fy = mouthY() + 5 * cigScale() * Math.sin(ANG);
-        var fa = flashT / 0.22;
+        var fa = flashT / 0.35, fsc = cigScale();
         ctx.globalCompositeOperation = 'lighter';
-        ctx.fillStyle = 'rgba(160,255,225,' + (fa * 0.55).toFixed(3) + ')';
-        ctx.beginPath(); ctx.arc(fx, fy, 3 + (1 - fa) * 12, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = 'rgba(160,255,225,' + (fa * 0.6).toFixed(3) + ')';
+        ctx.beginPath(); ctx.arc(fx, fy, (4 + (1 - fa) * 16) * fsc, 0, Math.PI * 2); ctx.fill();
         ctx.globalCompositeOperation = 'source-over';
+        // 冲击环
+        var rr = (6 + (1 - fa) * 26) * fsc;
+        ctx.strokeStyle = 'rgba(214,255,243,' + fa.toFixed(3) + ')';
+        ctx.lineWidth = Math.max(1, Math.round(2 * fsc));
+        ctx.beginPath(); ctx.arc(fx, fy, rr, 0, Math.PI * 2); ctx.stroke();
+        // 十字星芒
+        var sl = (4 + (1 - fa) * 14) * fsc, sw = Math.max(1, Math.round(fsc));
         ctx.fillStyle = '#ffffff';
-        ctx.fillRect(Math.round(fx) - 1, Math.round(fy) - 1, 2, 2);
+        ctx.fillRect(Math.round(fx) - sl, Math.round(fy) - sw / 2, sl * 2, sw);
+        ctx.fillRect(Math.round(fx) - sw / 2, Math.round(fy) - sl, sw, sl * 2);
       }
 
       // 烟头高光
@@ -926,6 +1047,17 @@
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(Math.round(tX) - 1, Math.round(tY) - 1, 1, 1);
         ctx.globalAlpha = 1;
+      }
+
+      // 爆珠捏爆进度条：还没爆时显示在滤嘴上方
+      if (T.mint && !popped && pinchT > 0){
+        var px = Math.round(mouthX() + 5 * cigScale() * Math.cos(ANG));
+        var py = Math.round(mouthY() + 5 * cigScale() * Math.sin(ANG)) - 7 * cigScale();
+        var bw = 14 * cigScale(), bh = Math.max(2, cigScale());
+        var prog = Math.min(1, pinchT / POP_TIME);
+        R(px - bw / 2 - 1, py - 1, bw + 2, bh + 2, '#0b0f24');
+        R(px - bw / 2, py, bw, bh, '#1c5a4e');
+        R(px - bw / 2, py, Math.round(bw * prog), bh, '#7fe0c8');
       }
     }
 
@@ -945,9 +1077,9 @@
     var u = ease(takeT);
 
     // 烟盒从右下角伸上来，再收回去
-    var packX = solo ? W / 2 + 26 : 112;
-    var packY = solo ? H / 2 + 6 : 92;
-    var off = solo ? 70 : 56;                 // 完全伸出画面外的距离
+    var packX = solo ? W / 2 + 16 : 112;
+    var packY = solo ? H / 2 + 34 : 92;
+    var off = solo ? 96 : 56;                 // 完全伸出画面外的距离
     var pin = phase === 'needTake' ? 0 : (phase === 'taking' ? Math.min(1, u * 2.2) : 1);
     var pout = phase === 'taking' ? Math.max(0, (u - 0.6) / 0.4) : (phase === 'needLight' ? 1 : 0);
     var p = pin - pout;                        // 0=在外面 1=到位
@@ -971,8 +1103,8 @@
 
     // 打火机
     if (phase === 'needLight'){
-      var lgx = solo ? W / 2 + 30 : 116;
-      var lgy = solo ? H / 2 + 16 : 96;
+      var lgx = solo ? W / 2 + 20 : 116;
+      var lgy = solo ? H / 2 + 40 : 96;
       var tipx = tipX(), tipy = tipY();
       var bobL = lighting ? 0 : Math.round(Math.sin(t * 5) * 1.5);
       var lx = lgx + (tipx + 2 * sc - lgx) * 0.55;
@@ -1009,12 +1141,17 @@
     }
     if (phase !== 'smoke' || holding || finished) return;
     holding = true; holdT = 0;
+    inhaleSound();
   }
   function release(){
     if (lighting){ lighting = false; return; }
     if (!holding) return;
     holding = false;
-    if (holdT > 0.12) puffs++;
+    if (holdT > 0.12){
+      puffs++;
+      store('puffs', puffs);
+      exhaleSound(Math.min(1, holdT / 1.5));
+    }
     burst();
     exhaleT = 0.45;
     holdT = 0;
@@ -1029,7 +1166,7 @@
     finished = false; finishT = 0;
     lighting = false; lightT = 0;
     phase = 'needTake'; takeT = 0;     // 换烟款后也要重新掏烟点火
-    len = T.full; heat = 0; popped = false; flashT = 0;
+    len = T.full; heat = 0; popped = false; flashT = 0; pinchT = 0;
     smoke.length = 0; sparks.length = 0;
     var btns = typesEl.querySelectorAll('.pack');
     for (var i = 0; i < btns.length; i++){
