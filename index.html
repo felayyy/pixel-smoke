@@ -206,13 +206,16 @@
     80%{transform:translate(2px,1px)} 100%{transform:translate(0,0)}
   }
   @media (max-width:520px){
-    /* 移动端：画布放大占满宽度，HUD 压扁成紧凑的一行行 */
-    body{justify-content:flex-start;gap:10px;padding:10px;overflow-y:auto;overflow-x:hidden}
-    .stage{width:100%;aspect-ratio:4/3;border-width:3px}
+    /* 移动端：整页占满一屏，不留黑边、不滚动；画布吃掉剩余高度 */
+    body{
+      justify-content:flex-start;gap:8px;padding:8px;
+      height:100vh;height:100dvh;overflow:hidden;
+    }
+    .stage{width:100%;flex:1 1 auto;min-height:0;aspect-ratio:auto;border-width:3px}
     .toast{font-size:12px;letter-spacing:1px;padding:4px 8px;top:6px}
 
-    .hud{gap:6px}
-    .stat{padding:5px 7px;min-height:32px;gap:5px;border-width:2px}
+    .hud{width:100%;gap:6px;flex:none}
+    .stat{padding:5px 7px;min-height:32px;gap:5px;border-width:2px;min-width:0}
     .k{font-size:11px;letter-spacing:1px}
     .v{font-size:15px}
     .u{font-size:10px;letter-spacing:0}
@@ -228,18 +231,18 @@
     .hud.stats .v{font-size:14px;min-width:0}
     .hud.stats .u{font-size:9px}
 
-    .packs{gap:6px}
-    .pack{height:132px;margin:22px 0 12px}
-    .pack .lid{top:-22px;height:42px}
-    .pack .hinge,.pack .notch{top:15px}
-    .pack .body{padding:30px 4px 6px}
-    .pack .crest{width:20px;height:20px}
-    .pack .crest i{width:8px;height:8px}
-    .pack .name{font-size:13px;letter-spacing:2px;text-indent:2px;margin-top:6px}
+    .packs{width:100%;gap:6px;flex:none}
+    .pack{height:118px;margin:20px 0 10px}
+    .pack .lid{top:-20px;height:38px}
+    .pack .hinge,.pack .notch{top:13px}
+    .pack .body{padding:27px 4px 6px}
+    .pack .crest{width:18px;height:18px}
+    .pack .crest i{width:7px;height:7px}
+    .pack .name{font-size:13px;letter-spacing:2px;text-indent:2px;margin-top:5px}
     .pack .desc{font-size:9px;letter-spacing:0}
     .pack .sub{display:none}
-    .pack .count{font-size:9px;margin-bottom:8px}
-    .pack .tray{bottom:-7px;height:16px;gap:1px}
+    .pack .count{font-size:9px;margin-bottom:7px}
+    .pack .tray{bottom:-7px;height:15px;gap:1px}
   }
 </style>
 </head>
@@ -320,40 +323,42 @@
   }
   function rnd(a, b){ return a + Math.random() * (b - a); }
 
-  /* ---------- 背景：抖动渐变夜空 + 城市剪影 ---------- */
+  /* ---------- 背景：抖动渐变夜空 + 城市剪影（按画布尺寸生成） ---------- */
   var bg = document.createElement('canvas');
-  bg.width = W; bg.height = H;
-  (function(){
+  var stars = [];
+  function makeBg(w, h){
+    bg.width = w; bg.height = h;
     var c = bg.getContext('2d');
-    var img = c.createImageData(W, H);
+    var img = c.createImageData(w, h);
     var pal = [[11,16,38],[19,26,58],[29,37,80],[42,47,102],[58,53,117],[86,62,120]];
     var bayer = [0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5];
-    for (var y = 0; y < H; y++){
-      for (var x = 0; x < W; x++){
-        var tt = y / H * (pal.length - 1);
+    for (var y = 0; y < h; y++){
+      for (var x = 0; x < w; x++){
+        var tt = y / h * (pal.length - 1);
         var b = Math.floor(tt), f = tt - b;
         var th = (bayer[(y & 3) * 4 + (x & 3)] + 0.5) / 16;
         var p = pal[Math.min(pal.length - 1, b + (f > th ? 1 : 0))];
-        var o = (y * W + x) * 4;
+        var o = (y * w + x) * 4;
         img.data[o] = p[0]; img.data[o+1] = p[1]; img.data[o+2] = p[2]; img.data[o+3] = 255;
       }
     }
     c.putImageData(img, 0, 0);
 
-    // 月亮
+    // 月亮（靠右上）
+    var mx = Math.round(w * 0.82), my = Math.round(h * 0.17);
     c.fillStyle = '#f4f0d0';
-    c.beginPath(); c.arc(196, 30, 10, 0, Math.PI * 2); c.fill();
+    c.beginPath(); c.arc(mx, my, 10, 0, Math.PI * 2); c.fill();
     c.fillStyle = '#d9d4ae';
-    c.fillRect(191, 26, 3, 3); c.fillRect(198, 32, 4, 3); c.fillRect(200, 24, 2, 2);
+    c.fillRect(mx - 5, my - 4, 3, 3); c.fillRect(mx + 2, my + 2, 4, 3); c.fillRect(mx + 4, my - 6, 2, 2);
 
     // 城市剪影
     var bx = 0;
-    while (bx < W){
+    while (bx < w){
       var bw = 14 + Math.floor(Math.random() * 16);
       var bh = 26 + Math.floor(Math.random() * 46);
       c.fillStyle = '#080a18';
-      c.fillRect(bx, H - bh, bw, bh);
-      for (var wy = H - bh + 4; wy < H - 4; wy += 6){
+      c.fillRect(bx, h - bh, bw, bh);
+      for (var wy = h - bh + 4; wy < h - 4; wy += 6){
         for (var wx = bx + 3; wx < bx + bw - 3; wx += 5){
           if (Math.random() < 0.34){
             c.fillStyle = Math.random() < 0.75 ? '#f2c94c' : '#5d7bd0';
@@ -363,12 +368,15 @@
       }
       bx += bw + 1;
     }
-  })();
 
-  var stars = [];
-  for (var i = 0; i < 34; i++){
-    stars.push({ x: Math.floor(rnd(2, W - 2)), y: Math.floor(rnd(2, 96)), ph: rnd(0, 6.28), sp: rnd(0.6, 2.2) });
+    // 星星
+    stars.length = 0;
+    var n = Math.round(34 * (w * h) / (240 * 180));
+    for (var i = 0; i < n; i++){
+      stars.push({ x: Math.floor(rnd(2, w - 2)), y: Math.floor(rnd(2, h * 0.55)), ph: rnd(0, 6.28), sp: rnd(0.6, 2.2) });
+    }
   }
+  makeBg(W, H);
 
   /* ---------- 状态 ---------- */
   var holding = false, holdT = 0;
@@ -836,9 +844,22 @@
   /* ---------- 角色 ---------- */
   // 移动端：去掉人物，只留一根烟居中；桌面端保持原样
   var solo = false;
+  var CW = W, CH = H;           // 当前画布像素尺寸
   function updateLayout(){
     solo = window.matchMedia('(max-width: 820px) and (pointer: coarse)').matches ||
            window.matchMedia('(max-width: 520px)').matches;
+    // 移动端：宽度固定 240，高度按容器实际比例算，铺满剩余高度且不变形
+    if (solo){
+      var r = stage.getBoundingClientRect();
+      CW = W;
+      CH = Math.max(120, Math.round(W * r.height / Math.max(1, r.width)));
+    } else {
+      CW = W; CH = H;
+    }
+    if (cv.width !== CW || cv.height !== CH){
+      cv.width = CW; cv.height = CH;
+      makeBg(CW, CH);
+    }
   }
   updateLayout();
   window.addEventListener('resize', updateLayout);
@@ -851,12 +872,12 @@
   function mouthX(){
     if (!solo) return 86;
     // 让整支烟（连同倾斜）在画面里水平居中
-    return Math.round(W / 2 - (len - 1) * cigScale() * Math.cos(ANG) / 2);
+    return Math.round(CW / 2 - (len - 1) * cigScale() * Math.cos(ANG) / 2);
   }
   // 移动端：整支烟的几何中心落在画布正中
   function mouthY(){
     if (!solo) return 84 + bob();
-    return Math.round(H / 2 - (len - 1) * cigScale() * Math.sin(ANG) / 2);
+    return Math.round(CH / 2 - (len - 1) * cigScale() * Math.sin(ANG) / 2);
   }
 
   function drawCharacter(oy, inhale, exhale, blink){
@@ -1020,6 +1041,7 @@
     updateParticles(dt);
 
     // ---------- 绘制 ----------
+    if (bg.width !== CW || bg.height !== CH) makeBg(CW, CH);
     ctx.drawImage(bg, 0, 0);
     for (var i = 0; i < stars.length; i++){
       var st = stars[i];
@@ -1105,8 +1127,8 @@
     var u = ease(takeT);
 
     // 烟盒从右下角伸上来，再收回去
-    var packX = solo ? W / 2 + 16 : 112;
-    var packY = solo ? H / 2 + 34 : 92;
+    var packX = solo ? CW / 2 + 16 : 112;
+    var packY = solo ? CH / 2 + 34 : 92;
     var off = solo ? 96 : 56;                 // 完全伸出画面外的距离
     var pin = phase === 'needTake' ? 0 : (phase === 'taking' ? Math.min(1, u * 2.2) : 1);
     var pout = phase === 'taking' ? Math.max(0, (u - 0.6) / 0.4) : (phase === 'needLight' ? 1 : 0);
@@ -1131,8 +1153,8 @@
 
     // 打火机
     if (phase === 'needLight'){
-      var lgx = solo ? W / 2 + 20 : 116;
-      var lgy = solo ? H / 2 + 40 : 96;
+      var lgx = solo ? CW / 2 + 20 : 116;
+      var lgy = solo ? CH / 2 + 40 : 96;
       var tipx = tipX(), tipy = tipY();
       var bobL = lighting ? 0 : Math.round(Math.sin(t * 5) * 1.5);
       var lx = lgx + (tipx + 2 * sc - lgx) * 0.55;
