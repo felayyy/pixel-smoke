@@ -206,16 +206,40 @@
     80%{transform:translate(2px,1px)} 100%{transform:translate(0,0)}
   }
   @media (max-width:520px){
-    .hud{flex-direction:column;gap:8px}
-    .packs{gap:8px}
-    .pack{height:150px;margin:26px 0 16px}
-    .pack .lid{top:-26px;height:48px}
-    .pack .hinge,.pack .notch{top:18px}
-    .pack .body{padding:34px 4px 8px}
-    .pack .name{font-size:14px;letter-spacing:3px;text-indent:3px}
+    /* 移动端：画布放大占满宽度，HUD 压扁成紧凑的一行行 */
+    body{justify-content:flex-start;gap:10px;padding:10px;overflow-y:auto;overflow-x:hidden}
+    .stage{width:100%;aspect-ratio:4/3;border-width:3px}
+    .toast{font-size:12px;letter-spacing:1px;padding:4px 8px;top:6px}
+
+    .hud{gap:6px}
+    .stat{padding:5px 7px;min-height:32px;gap:5px;border-width:2px}
+    .k{font-size:11px;letter-spacing:1px}
+    .v{font-size:15px}
+    .u{font-size:10px;letter-spacing:0}
+    .bar i{height:12px}
+
+    /* 已抽 / 省下 / 多活 三个强制挤在同一行 */
+    .hud.stats{flex-direction:row;flex-wrap:nowrap;gap:4px}
+    .hud.stats .stat{
+      flex:1 1 0;min-width:0;padding:5px 4px;gap:3px;
+      justify-content:center;white-space:nowrap;
+    }
+    .hud.stats .k{font-size:10px;letter-spacing:0}
+    .hud.stats .v{font-size:14px;min-width:0}
+    .hud.stats .u{font-size:9px}
+
+    .packs{gap:6px}
+    .pack{height:132px;margin:22px 0 12px}
+    .pack .lid{top:-22px;height:42px}
+    .pack .hinge,.pack .notch{top:15px}
+    .pack .body{padding:30px 4px 6px}
+    .pack .crest{width:20px;height:20px}
+    .pack .crest i{width:8px;height:8px}
+    .pack .name{font-size:13px;letter-spacing:2px;text-indent:2px;margin-top:6px}
     .pack .desc{font-size:9px;letter-spacing:0}
     .pack .sub{display:none}
-    .pack .tray{bottom:-8px;height:18px;gap:1px}
+    .pack .count{font-size:9px;margin-bottom:8px}
+    .pack .tray{bottom:-7px;height:16px;gap:1px}
   }
 </style>
 </head>
@@ -269,7 +293,7 @@
     <div class="stat grow"><span class="k">烟头热度</span><div class="bar" id="bar"></div></div>
   </div>
 
-  <div class="hud">
+  <div class="hud stats">
     <div class="stat grow"><span class="k">已抽</span><span class="v" id="smoked">0</span><span class="u">支</span></div>
     <div class="stat grow"><span class="k">省下</span><span class="v money" id="saved">0.00</span><span class="u">元</span></div>
     <div class="stat grow"><span class="k">多活</span><span class="v life" id="life">0</span><span class="u">分钟</span></div>
@@ -405,6 +429,7 @@
   /* ---------- 累计统计：口数 / 已抽支数 / 省钱 / 延长寿命 ---------- */
   var PRICE_PER_CIG = 1.2;      // 元/支
   var LIFE_PER_CIG = 20;        // 分钟/支
+  var smoked = loadNum('smoked', 0);   // 累计抽完的支数（只有抽完一支才 +1）
   var smokedEl = document.getElementById('smoked');
   var savedEl = document.getElementById('saved');
   var lifeEl = document.getElementById('life');
@@ -415,10 +440,10 @@
     for (var k = 0; k < SEG; k++){
       barEl.children[k].style.background = k < n ? segColors[k] : '#1c2244';
     }
-    // 累计值随口数实时增长
-    smokedEl.textContent = puffs;
-    savedEl.textContent = (puffs * PRICE_PER_CIG).toFixed(2);
-    lifeEl.textContent = puffs * LIFE_PER_CIG;
+    // 按「抽完的支数」折算，不是按口数
+    smokedEl.textContent = smoked;
+    savedEl.textContent = (smoked * PRICE_PER_CIG).toFixed(2);
+    lifeEl.textContent = smoked * LIFE_PER_CIG;
   }
 
   var toastTimer = null;
@@ -949,9 +974,12 @@
       if (heat >= 0.99 && Math.floor(t * 4) % 4 === 0 && holdT < 3) showToast('快烧到嘴了！');
       if (len <= 16){
         len = 16; finished = true; finishT = 1.2; holding = false;
+        // 抽完一整支才计数：已抽 +1，省下 1.2 元，多活 20 分钟
+        smoked++;
+        store('smoked', smoked);
         burst(); exhaleT = 0.45;
         exhaleSound(1);
-        showToast('抽完了');
+        showToast('抽完一支 · 省下 ' + PRICE_PER_CIG.toFixed(1) + ' 元 · 多活 ' + LIFE_PER_CIG + ' 分钟');
       }
     } else {
       heat = Math.max(0.06, heat - dt * 0.3);
