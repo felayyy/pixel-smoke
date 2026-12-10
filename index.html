@@ -55,6 +55,8 @@
   .u{font-size:11px;color:var(--dim);letter-spacing:1px;white-space:nowrap}
   .bar{display:flex;gap:3px;flex:1}
   .bar i{flex:1;height:14px;background:#1c2244;max-width:22px}
+  /* 统计格里的「数值 + 单位」在桌面端仍然横排 */
+  .stat .num{display:flex;align-items:baseline;gap:4px}
 
   /* ---------- 烟盒 ---------- */
   .packs{width:min(100%,720px);display:flex;gap:14px;align-items:flex-end;flex:none}
@@ -220,21 +222,24 @@
     .toast{font-size:12px;letter-spacing:1px;padding:4px 8px;top:6px}
 
     .hud{width:100%;gap:6px;flex:none}
-    .stat{padding:5px 7px;min-height:32px;gap:5px;border-width:2px;min-width:0}
-    .k{font-size:11px;letter-spacing:1px}
-    .v{font-size:15px}
-    .u{font-size:10px;letter-spacing:0}
-    .bar i{height:12px}
+    .stat{padding:8px 10px;min-height:44px;gap:8px;border-width:2px;min-width:0}
+    .k{font-size:15px;letter-spacing:1px;color:#aab2e0}
+    .v{font-size:22px}
+    .u{font-size:13px;letter-spacing:0;color:#aab2e0}
+    .bar i{height:16px}
 
-    /* 已抽 / 省下 / 多活 三个强制挤在同一行 */
-    .hud.stats{flex-direction:row;flex-wrap:nowrap;gap:4px;margin-bottom:0}
+    /* 已抽 / 省下 / 多活：同一行三格，但改成上下两排排版，字才够大 */
+    .hud.stats{flex-direction:row;flex-wrap:nowrap;gap:5px;margin-bottom:0}
     .hud.stats .stat{
-      flex:1 1 0;min-width:0;padding:5px 4px;gap:3px;
-      justify-content:center;white-space:nowrap;
+      flex:1 1 0;min-width:0;padding:7px 4px;gap:2px;
+      flex-direction:column;justify-content:center;align-items:center;
+      white-space:nowrap;min-height:58px;
     }
-    .hud.stats .k{font-size:10px;letter-spacing:0}
-    .hud.stats .v{font-size:14px;min-width:0}
-    .hud.stats .u{font-size:9px}
+    .hud.stats .k{font-size:13px;letter-spacing:1px}
+    .hud.stats .v{font-size:24px;min-width:0;line-height:1.1}
+    .hud.stats .u{font-size:12px}
+    /* 数值和单位放在同一排，标签单独一行 */
+    .hud.stats .stat .num{display:flex;align-items:baseline;gap:2px}
 
     .packs{width:100%;gap:6px;flex:none}
     .pack{height:118px;margin:20px 0 10px}
@@ -302,9 +307,9 @@
   </div>
 
   <div class="hud stats">
-    <div class="stat grow"><span class="k">已抽</span><span class="v" id="smoked">0</span><span class="u">支</span></div>
-    <div class="stat grow"><span class="k">省下</span><span class="v money" id="saved">0.00</span><span class="u">元</span></div>
-    <div class="stat grow"><span class="k">多活</span><span class="v life" id="life">0</span><span class="u">分钟</span></div>
+    <div class="stat grow"><span class="k">已抽</span><span class="num"><span class="v" id="smoked">0</span><span class="u">支</span></span></div>
+    <div class="stat grow"><span class="k">省下</span><span class="num"><span class="v money" id="saved">0.00</span><span class="u">元</span></span></div>
+    <div class="stat grow"><span class="k">多活</span><span class="num"><span class="v life" id="life">0</span><span class="u">分钟</span></span></div>
   </div>
 
 <script>
@@ -407,11 +412,18 @@
   var flashT = 0;           // 爆珠闪光
   var POP_TIME = 2;         // 捏爆爆珠需要累计按住 2 秒
   var pinchT = 0;           // 当前这支烟已累计的「捏珠」时间
-  // 阶段：smoke 吸烟中 / take 等待掏烟 / taking 掏烟动画 / light 等待点火
+  var pinching = false;     // 正在捏珠（爆珠款点火前）
+  // 阶段：needTake 等待掏烟 / taking 掏烟动画 / needPinch 等待捏珠（仅爆珠款）
+  //       / needLight 等待点火 / smoke 吸烟中
   var phase = 'needTake';   // 开局也要先掏烟、点火
   var takeT = 0;            // 掏烟动画进度 0~1
   var lighting = false;     // 打火机是否点着
   var lightT = 0;           // 已按住点火的时间
+  var exhaleDelay = -1;     // 松手后延迟吐气的倒计时，-1 表示没有待播的吐气
+  var exhalePower = 0;      // 待播吐气声的力度
+  var INHALE_DUR = 0.55;    // 吸气声时长
+  var EXHALE_GAP = 0.3;     // 吸气声结束后再停顿这么久才吐气
+  var inhaleEndT = 0;       // 吸气声预计结束的时刻（按 t 计）
 
   /* ---------- 烟款 ---------- */
   var PACK = 20;            // 每盒 20 支
@@ -990,8 +1002,25 @@
     } else if (phase === 'taking'){
       takeT += dt / 0.8;
       if (takeT >= 1){
-        takeT = 1; phase = 'needLight';
-        showToast('按住打火机点火');
+        takeT = 1;
+        if (T.mint){
+          // 爆珠款：必须先捏爆珠，再点火
+          phase = 'needPinch'; pinchT = 0; pinching = false;
+          showToast('按住捏爆爆珠');
+        } else {
+          phase = 'needLight';
+          showToast('按住打火机点火');
+        }
+      }
+    } else if (phase === 'needPinch'){
+      if (pinching){
+        pinchT += dt;
+        if (pinchT >= POP_TIME){
+          popCapsule();
+          pinching = false;
+          phase = 'needLight';
+          showToast('啪！按住打火机点火');
+        }
       }
     } else if (phase === 'needLight'){
       if (lighting){
@@ -1006,6 +1035,7 @@
       if (finishT <= 0){
         // 抽完：进入「掏烟」阶段，等玩家点一下
         finished = false; len = T.full; heat = 0; popped = false; holding = false; pinchT = 0;
+        pinching = false; exhaleDelay = -1;
         phase = 'needTake'; takeT = 0;
         showToast('抽完了，点一下掏支新的');
       }
@@ -1013,11 +1043,6 @@
       holdT += dt;
       heat = Math.min(1, heat + dt / T.heatTime);   // 按得越久越红
       len -= dt * T.burn;
-      // 爆珠：同一支烟上累计按住满 2 秒就捏爆（短按也算，不会因松手清零）
-      if (T.mint && !popped){
-        pinchT += dt;
-        if (pinchT >= POP_TIME) popCapsule();
-      }
       if (heat >= 0.99 && Math.floor(t * 4) % 4 === 0 && holdT < 3) showToast('快烧到嘴了！');
       if (len <= 16){
         len = 16; finished = true; finishT = 1.2; holding = false;
@@ -1025,7 +1050,9 @@
         smoked++;
         store('smoked', smoked);
         burst(); exhaleT = 0.45;
-        exhaleSound(1);
+        // 抽完的最后一口吐气也走延迟队列，避免和吸气声叠在一起
+        exhalePower = 1;
+        exhaleDelay = 0.25;
         showToast('抽完一支 · 省下 ' + PRICE_PER_CIG.toFixed(1) + ' 元 · 多活 ' + LIFE_PER_CIG + ' 分钟');
       }
     } else {
@@ -1033,6 +1060,15 @@
     }
     if (exhaleT > 0) exhaleT -= dt;
     if (flashT > 0) flashT -= dt;
+
+    // 松手后的吐气声：等吸气声播完再留一点停顿，不和吸气声紧挨着
+    if (exhaleDelay >= 0){
+      exhaleDelay -= dt;
+      if (exhaleDelay <= 0 && t >= inhaleEndT){
+        exhaleDelay = -1;
+        exhaleSound(exhalePower);
+      }
+    }
 
     // 余温冒烟
     if (!holding && !finished && phase === 'smoke' && heat > 0.1){
@@ -1124,17 +1160,6 @@
         ctx.fillRect(Math.round(tX) - 1, Math.round(tY) - 1, 1, 1);
         ctx.globalAlpha = 1;
       }
-
-      // 爆珠捏爆进度条：还没爆时显示在滤嘴上方
-      if (T.mint && !popped && pinchT > 0){
-        var px = Math.round(mouthX() + 5 * cigScale() * Math.cos(ANG));
-        var py = Math.round(mouthY() + 5 * cigScale() * Math.sin(ANG)) - 7 * cigScale();
-        var bw = 14 * cigScale(), bh = Math.max(2, cigScale());
-        var prog = Math.min(1, pinchT / POP_TIME);
-        R(px - bw / 2 - 1, py - 1, bw + 2, bh + 2, '#0b0f24');
-        R(px - bw / 2, py, bw, bh, '#1c5a4e');
-        R(px - bw / 2, py, Math.round(bw * prog), bh, '#7fe0c8');
-      }
     }
 
     drawProps();
@@ -1145,7 +1170,7 @@
 
   /* ---------- 掏烟 / 打火机 的画面 ---------- */
   function drawProps(){
-    if (phase !== 'needTake' && phase !== 'taking' && phase !== 'needLight') return;
+    if (phase !== 'needTake' && phase !== 'taking' && phase !== 'needLight' && phase !== 'needPinch') return;
 
     var sc = cigScale();
     var pc = PACKC[typeKey];
@@ -1156,8 +1181,9 @@
     var packX = solo ? CW / 2 + 16 : 112;
     var packY = solo ? CH / 2 + 34 : 92;
     var off = solo ? 96 : 56;                 // 完全伸出画面外的距离
+    var done = phase === 'needLight' || phase === 'needPinch';
     var pin = phase === 'needTake' ? 0 : (phase === 'taking' ? Math.min(1, u * 2.2) : 1);
-    var pout = phase === 'taking' ? Math.max(0, (u - 0.6) / 0.4) : (phase === 'needLight' ? 1 : 0);
+    var pout = phase === 'taking' ? Math.max(0, (u - 0.6) / 0.4) : (done ? 1 : 0);
     var p = pin - pout;                        // 0=在外面 1=到位
     if (phase === 'needTake'){
       // 待机：烟盒在画面边缘轻轻晃一下，提示可以点
@@ -1174,6 +1200,23 @@
         drawRotated(buildCig(T.full, 0), cx, cy, ANG + (1 - u) * 0.9, sc);
       } else {
         drawRotated(buildCig(T.full, 0), mx, my, ANG, sc);
+      }
+    }
+
+    // 捏爆珠：一只手捏着滤嘴上的珠子
+    if (phase === 'needPinch'){
+      var hx = mx + 4 * sc * Math.cos(ANG), hy = my + 4 * sc * Math.sin(ANG);
+      var sq = pinching ? 1 : 0;
+      drawHand(hx - 6 * sc, hy - 5 * sc + sq, sc);
+      // 捏珠进度条
+      var pw = 14 * sc, ph = Math.max(2, sc);
+      var pxx = Math.round(hx) - Math.round(pw / 2), pyy = Math.round(hy) - 9 * sc;
+      var prog = Math.min(1, pinchT / POP_TIME);
+      R(pxx - 1, pyy - 1, pw + 2, ph + 2, '#0b0f24');
+      R(pxx, pyy, pw, ph, '#1c5a4e');
+      R(pxx, pyy, Math.round(pw * prog), ph, '#7fe0c8');
+      if (!pinching && Math.floor(t * 2.5) % 2 === 0){
+        R(pxx + Math.round(pw / 2) - 1, pyy - 5 * sc, 2, 3, '#ffe28c');
       }
     }
 
@@ -1210,6 +1253,12 @@
       showToast(refilled ? '这盒空了，开了一盒新的' : '掏出一支');
       return;
     }
+    if (phase === 'needPinch'){
+      // 爆珠款：按住捏珠（累计满 2 秒才爆）
+      pinching = true;
+      tickSound();
+      return;
+    }
     if (phase === 'needLight'){
       lighting = true; lightT = 0;
       tickSound();
@@ -1217,16 +1266,21 @@
     }
     if (phase !== 'smoke' || holding || finished) return;
     holding = true; holdT = 0;
+    exhaleDelay = -1;                   // 重新吸气，取消还没播的吐气
     inhaleSound();
+    inhaleEndT = t + INHALE_DUR + EXHALE_GAP;
   }
   function release(){
+    if (pinching){ pinching = false; return; }
     if (lighting){ lighting = false; return; }
     if (!holding) return;
     holding = false;
     if (holdT > 0.12){
       puffs++;
       store('puffs', puffs);
-      exhaleSound(Math.min(1, holdT / 1.5));
+      // 吐气声延后播放，和吸气声之间留出停顿
+      exhalePower = Math.min(1, holdT / 1.5);
+      exhaleDelay = 0.25;
     }
     burst();
     exhaleT = 0.45;
@@ -1241,6 +1295,7 @@
     holding = false; holdT = 0;
     finished = false; finishT = 0;
     lighting = false; lightT = 0;
+    pinching = false; exhaleDelay = -1;
     phase = 'needTake'; takeT = 0;     // 换烟款后也要重新掏烟点火
     len = T.full; heat = 0; popped = false; flashT = 0; pinchT = 0;
     smoke.length = 0; sparks.length = 0;
