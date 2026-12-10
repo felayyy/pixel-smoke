@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <title>像素吸烟模拟器</title>
 <style>
   :root{
@@ -17,12 +17,13 @@
       var(--bg);
     color:var(--text);
     font-family:"Courier New",Consolas,"Microsoft YaHei",monospace;
-    display:flex;flex-direction:column;align-items:center;justify-content:center;
-    gap:14px;padding:16px;overflow:hidden;
+    display:flex;flex-direction:column;align-items:center;justify-content:flex-start;
+    gap:14px;padding:16px;overflow-x:hidden;overflow-y:auto;
     user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:none;
   }
   .stage{
-    position:relative;width:min(100%,720px);aspect-ratio:4/3;
+    position:relative;width:min(100%,720px);aspect-ratio:4/3;flex:none;
+    margin-top:auto;                      /* 有余量时垂直居中，溢出时从顶部开始 */
     border:4px solid var(--line);
     box-shadow:0 0 0 4px #0b0f24, 0 0 46px rgba(255,90,54,.18);
     background:#000;cursor:pointer;overflow:hidden;
@@ -40,7 +41,7 @@
   }
   .toast.show{opacity:1}
   .hud{
-    width:min(100%,720px);display:flex;gap:12px;align-items:stretch;
+    width:min(100%,720px);display:flex;gap:12px;align-items:stretch;flex:none;
   }
   .stat{
     background:var(--panel);border:3px solid var(--line);padding:8px 10px;
@@ -56,7 +57,7 @@
   .bar i{flex:1;height:14px;background:#1c2244;max-width:22px}
 
   /* ---------- 烟盒 ---------- */
-  .packs{width:min(100%,720px);display:flex;gap:14px;align-items:flex-end}
+  .packs{width:min(100%,720px);display:flex;gap:14px;align-items:flex-end;flex:none}
   .pack{
     --c1:#c0392b; --c2:#8e2318; --cd:#f3e9d2; --ca:#f2c94c;
     position:relative;flex:1;height:176px;padding:0;margin:34px 0 18px;
@@ -199,6 +200,7 @@
   .pack[data-type="thin"]{--c1:#2f6fb5;--c2:#1e4a7d;--ca:#e8eef7;--cd:#f4f7ff}
   .pack[data-type="capsule"]{--c1:#2aa58c;--c2:#196e5d;--ca:#d6fff3;--cd:#eafff8}
 
+  .hud.stats{margin-bottom:auto}
   .stage.shake{animation:shake .28s steps(2)}
   @keyframes shake{
     0%{transform:translate(0,0)} 20%{transform:translate(-3px,1px)}
@@ -206,12 +208,15 @@
     80%{transform:translate(2px,1px)} 100%{transform:translate(0,0)}
   }
   @media (max-width:520px){
-    /* 移动端：整页占满一屏，不留黑边、不滚动；画布吃掉剩余高度 */
+    /* 移动端：整页锁死在一屏内，不留黑边、不滚动；画布吃掉剩余高度 */
     body{
-      justify-content:flex-start;gap:8px;padding:8px;
-      height:100vh;height:100dvh;overflow:hidden;
+      position:fixed;inset:0;
+      justify-content:flex-start;gap:8px;
+      padding:calc(8px + env(safe-area-inset-top)) calc(8px + env(safe-area-inset-right))
+              calc(8px + env(safe-area-inset-bottom)) calc(8px + env(safe-area-inset-left));
+      height:auto;overflow:hidden;
     }
-    .stage{width:100%;flex:1 1 auto;min-height:0;aspect-ratio:auto;border-width:3px}
+    .stage{width:100%;flex:1 1 auto;min-height:0;aspect-ratio:auto;border-width:3px;margin-top:0}
     .toast{font-size:12px;letter-spacing:1px;padding:4px 8px;top:6px}
 
     .hud{width:100%;gap:6px;flex:none}
@@ -222,7 +227,7 @@
     .bar i{height:12px}
 
     /* 已抽 / 省下 / 多活 三个强制挤在同一行 */
-    .hud.stats{flex-direction:row;flex-wrap:nowrap;gap:4px}
+    .hud.stats{flex-direction:row;flex-wrap:nowrap;gap:4px;margin-bottom:0}
     .hud.stats .stat{
       flex:1 1 0;min-width:0;padding:5px 4px;gap:3px;
       justify-content:center;white-space:nowrap;
@@ -574,6 +579,38 @@
     sparks.push({ x: x, y: y, vx: rnd(-1.6, 1.6), vy: rnd(-1.8, 0.4), life: rnd(0.35, 0.75), age: 0, mint: true });
   }
 
+  /* ---------- 音效：WebAudio 合成 ---------- */
+  var actx = null;
+  function ensureAudio(){
+    if (!actx){
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      try { actx = new AC(); } catch (err) { return null; }
+    }
+    if (actx.state !== 'running'){
+      try { var p = actx.resume(); if (p && p.catch) p.catch(function(){}); } catch (err) {}
+    }
+    return actx;
+  }
+  // iOS Safari 只在 touchend / click / pointerup 里才允许解锁音频，pointerdown 不算
+  function unlockAudio(){
+    var ac = ensureAudio();
+    if (!ac) return;
+    try {
+      var b = ac.createBuffer(1, 1, 22050);
+      var s = ac.createBufferSource(); s.buffer = b;
+      s.connect(ac.destination); s.start(0);
+    } catch (err) {}
+  }
+  ['touchend', 'pointerup', 'click', 'keydown'].forEach(function(ev){
+    window.addEventListener(ev, unlockAudio, { passive: true });
+  });
+  // 音频还没真正跑起来时不要排程，否则会积压后一次性爆出来
+  function audioReady(){
+    var ac = ensureAudio();
+    return !!(ac && ac.state === 'running');
+  }
+
   /* ---------- 吸烟音效：吸气 / 吐气 / 燃烧噼啪 ---------- */
   function noiseBuf(ac, dur){
     var len = Math.floor(ac.sampleRate * dur);
@@ -583,8 +620,8 @@
     return buf;
   }
   function inhaleSound(){
-    var ac = ensureAudio();
-    if (!ac) return;
+    if (!audioReady()) return;
+    var ac = actx;
     var now = ac.currentTime, dur = 0.55;
     var src = ac.createBufferSource(); src.buffer = noiseBuf(ac, dur);
     var bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 1.4;
@@ -597,8 +634,8 @@
     src.connect(bp); bp.connect(g); g.connect(ac.destination); src.start(now);
   }
   function exhaleSound(power){
-    var ac = ensureAudio();
-    if (!ac) return;
+    if (!audioReady()) return;
+    var ac = actx;
     var now = ac.currentTime, dur = 0.7;
     var src = ac.createBufferSource(); src.buffer = noiseBuf(ac, dur);
     var lp = ac.createBiquadFilter(); lp.type = 'lowpass';
@@ -611,8 +648,8 @@
     src.connect(lp); lp.connect(g); g.connect(ac.destination); src.start(now);
   }
   function crackleSound(){
-    var ac = ensureAudio();
-    if (!ac) return;
+    if (!audioReady()) return;
+    var ac = actx;
     var now = ac.currentTime;
     var src = ac.createBufferSource(); src.buffer = noiseBuf(ac, 0.03);
     var hp = ac.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 2600;
@@ -622,20 +659,9 @@
     src.connect(hp); hp.connect(g); g.connect(ac.destination); src.start(now);
   }
 
-  /* ---------- 音效：WebAudio 合成的「啪」 ---------- */
-  var actx = null;
-  function ensureAudio(){
-    if (!actx){
-      var AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return null;
-      actx = new AC();
-    }
-    if (actx.state === 'suspended') actx.resume();
-    return actx;
-  }
   function popSound(){
-    var ac = ensureAudio();
-    if (!ac) return;
+    if (!audioReady()) return;
+    var ac = actx;
     var now = ac.currentTime;
 
     // 1) 短促白噪声 = 爆裂的「啪」
@@ -745,8 +771,8 @@
 
   /* ---------- 打火机 / 掏烟音效 ---------- */
   function igniteSound(){
-    var ac = ensureAudio();
-    if (!ac) return;
+    if (!audioReady()) return;
+    var ac = actx;
     var now = ac.currentTime;
     var i, len, buf, d;
 
@@ -774,8 +800,8 @@
   }
 
   function tickSound(){
-    var ac = ensureAudio();
-    if (!ac) return;
+    if (!audioReady()) return;
+    var ac = actx;
     var now = ac.currentTime;
     var o = ac.createOscillator(); o.type = 'square';
     o.frequency.setValueAtTime(900, now); o.frequency.exponentialRampToValueAtTime(300, now + 0.04);
