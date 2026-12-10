@@ -212,11 +212,12 @@
   @media (max-width:520px){
     /* 移动端：整页锁死在一屏内，不留黑边、不滚动；画布吃掉剩余高度 */
     body{
-      position:fixed;inset:0;
+      position:fixed;left:0;right:0;top:var(--vvtop, 0px);
+      height:var(--vvh, 100dvh);
       justify-content:flex-start;gap:8px;
       padding:calc(8px + env(safe-area-inset-top)) calc(8px + env(safe-area-inset-right))
-              calc(8px + env(safe-area-inset-bottom)) calc(8px + env(safe-area-inset-left));
-      height:auto;overflow:hidden;
+              calc(10px + env(safe-area-inset-bottom)) calc(8px + env(safe-area-inset-left));
+      overflow:hidden;
     }
     .stage{width:100%;flex:1 1 auto;min-height:0;aspect-ratio:auto;border-width:3px;margin-top:0}
     .toast{font-size:12px;letter-spacing:1px;padding:4px 8px;top:6px}
@@ -419,11 +420,18 @@
   var takeT = 0;            // 掏烟动画进度 0~1
   var lighting = false;     // 打火机是否点着
   var lightT = 0;           // 已按住点火的时间
-  var exhaleDelay = -1;     // 松手后延迟吐气的倒计时，-1 表示没有待播的吐气
+  var exhaleDelay = -1;     // 松手后延迟吐气的倒计时
+  var exhalePending = false; // 是否有待播的吐气声
   var exhalePower = 0;      // 待播吐气声的力度
+  var exhaleDur = 0.7;      // 待播吐气声的时长
   var INHALE_DUR = 0.55;    // 吸气声时长
-  var EXHALE_GAP = 0.3;     // 吸气声结束后再停顿这么久才吐气
+  var GAP_MIN = 0.4;        // 吸气声结束后的最短停顿（秒）
+  var GAP_MAX = 2.4;        // 按到最久时的停顿（秒）
+  var EXHALE_MIN = 0.5;     // 最短吐气时长（秒）
+  var EXHALE_MAX = 2.2;     // 按到最久时的吐气时长（秒）
+  var HOLD_FULL = 2.5;      // 按住这么久算「吸满」，停顿和吐气都取最大值
   var inhaleEndT = 0;       // 吸气声预计结束的时刻（按 t 计）
+  var inhaleStartT = 0;     // 吸气声开始的时刻（按 t 计）
 
   /* ---------- 烟款 ---------- */
   var PACK = 20;            // 每盒 20 支
@@ -634,7 +642,7 @@
   function inhaleSound(){
     if (!audioReady()) return;
     var ac = actx;
-    var now = ac.currentTime, dur = 0.55;
+    var now = ac.currentTime, dur = INHALE_DUR;
     var src = ac.createBufferSource(); src.buffer = noiseBuf(ac, dur);
     var bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 1.4;
     bp.frequency.setValueAtTime(500, now);
@@ -645,10 +653,12 @@
     g.gain.linearRampToValueAtTime(0.001, now + dur);
     src.connect(bp); bp.connect(g); g.connect(ac.destination); src.start(now);
   }
-  function exhaleSound(power){
+  // power 0~1：吸得越久，吐气声越长、越响
+  function exhaleSound(power, dur){
     if (!audioReady()) return;
     var ac = actx;
-    var now = ac.currentTime, dur = 0.7;
+    var now = ac.currentTime;
+    dur = dur || 0.7;
     var src = ac.createBufferSource(); src.buffer = noiseBuf(ac, dur);
     var lp = ac.createBiquadFilter(); lp.type = 'lowpass';
     lp.frequency.setValueAtTime(1800, now);
@@ -880,6 +890,16 @@
   }
 
   /* ---------- 角色 ---------- */
+  // Safari 底部工具栏会盖住页面：用 visualViewport 算出真正可见的高度
+  function syncViewport(){
+    var vv = window.visualViewport;
+    var h = vv ? vv.height : window.innerHeight;
+    var top = vv ? vv.offsetTop : 0;
+    document.documentElement.style.setProperty('--vvh', h + 'px');
+    document.documentElement.style.setProperty('--vvtop', top + 'px');
+    updateLayout();
+  }
+
   // 移动端：去掉人物，只留一根烟居中；桌面端保持原样
   var solo = false;
   var CW = W, CH = H;           // 当前画布像素尺寸
@@ -899,9 +919,13 @@
       makeBg(CW, CH);
     }
   }
-  updateLayout();
-  window.addEventListener('resize', updateLayout);
-  window.addEventListener('orientationchange', updateLayout);
+  syncViewport();
+  window.addEventListener('resize', syncViewport);
+  window.addEventListener('orientationchange', syncViewport);
+  if (window.visualViewport){
+    window.visualViewport.addEventListener('resize', syncViewport);
+    window.visualViewport.addEventListener('scroll', syncViewport);
+  }
 
   function bob(){ return solo ? 0 : (Math.sin(t * 2) > 0.4 ? 1 : 0); }
   function cigScale(){ return solo ? 3 : 1; }        // 移动端把烟放大 3 倍
@@ -1035,7 +1059,7 @@
       if (finishT <= 0){
         // 抽完：进入「掏烟」阶段，等玩家点一下
         finished = false; len = T.full; heat = 0; popped = false; holding = false; pinchT = 0;
-        pinching = false; exhaleDelay = -1;
+        pinching = false; exhalePending = false;
         phase = 'needTake'; takeT = 0;
         showToast('抽完了，点一下掏支新的');
       }
@@ -1049,10 +1073,13 @@
         // 抽完一整支才计数：已抽 +1，省下 1.2 元，多活 20 分钟
         smoked++;
         store('smoked', smoked);
-        burst(); exhaleT = 0.45;
-        // 抽完的最后一口吐气也走延迟队列，避免和吸气声叠在一起
+        burst(); exhaleT = 0.8;
+        // 抽完的最后一口吐气也走延迟队列，按吸满算（停顿最久、吐气最长）
         exhalePower = 1;
-        exhaleDelay = 0.25;
+        exhaleDur = EXHALE_MAX;
+        inhaleEndT = inhaleStartT + INHALE_DUR + GAP_MAX;
+        exhaleDelay = 0.05;
+        exhalePending = true;
         showToast('抽完一支 · 省下 ' + PRICE_PER_CIG.toFixed(1) + ' 元 · 多活 ' + LIFE_PER_CIG + ' 分钟');
       }
     } else {
@@ -1061,12 +1088,12 @@
     if (exhaleT > 0) exhaleT -= dt;
     if (flashT > 0) flashT -= dt;
 
-    // 松手后的吐气声：等吸气声播完再留一点停顿，不和吸气声紧挨着
-    if (exhaleDelay >= 0){
+    // 松手后的吐气声：等吸气声播完、停顿够了再播，不和吸气声紧挨着
+    if (exhalePending){
       exhaleDelay -= dt;
       if (exhaleDelay <= 0 && t >= inhaleEndT){
-        exhaleDelay = -1;
-        exhaleSound(exhalePower);
+        exhalePending = false;
+        exhaleSound(exhalePower, exhaleDur);
       }
     }
 
@@ -1266,9 +1293,9 @@
     }
     if (phase !== 'smoke' || holding || finished) return;
     holding = true; holdT = 0;
-    exhaleDelay = -1;                   // 重新吸气，取消还没播的吐气
+    exhalePending = false;               // 重新吸气，取消还没播的吐气
     inhaleSound();
-    inhaleEndT = t + INHALE_DUR + EXHALE_GAP;
+    inhaleStartT = t;
   }
   function release(){
     if (pinching){ pinching = false; return; }
@@ -1278,12 +1305,16 @@
     if (holdT > 0.12){
       puffs++;
       store('puffs', puffs);
-      // 吐气声延后播放，和吸气声之间留出停顿
-      exhalePower = Math.min(1, holdT / 1.5);
-      exhaleDelay = 0.25;
+      // 吸得越久：停顿越久、吐气声越长越响
+      var k = Math.min(1, holdT / HOLD_FULL);
+      exhalePower = k;
+      exhaleDur = EXHALE_MIN + (EXHALE_MAX - EXHALE_MIN) * k;
+      inhaleEndT = inhaleStartT + INHALE_DUR + GAP_MIN + (GAP_MAX - GAP_MIN) * k;
+      exhaleDelay = 0.05;
+      exhalePending = true;
+      exhaleT = 0.3 + 0.5 * k;          // 张嘴的动画也跟着久一点
     }
     burst();
-    exhaleT = 0.45;
     holdT = 0;
   }
 
@@ -1295,7 +1326,7 @@
     holding = false; holdT = 0;
     finished = false; finishT = 0;
     lighting = false; lightT = 0;
-    pinching = false; exhaleDelay = -1;
+    pinching = false; exhalePending = false;
     phase = 'needTake'; takeT = 0;     // 换烟款后也要重新掏烟点火
     len = T.full; heat = 0; popped = false; flashT = 0; pinchT = 0;
     smoke.length = 0; sparks.length = 0;
